@@ -554,6 +554,14 @@ class ComplianceConfig(BaseModel):
     # send time, so it holds for an email a human already approved, and for
     # replies as well as cold mail — "never contact" means never.
     do_not_contact: list[str] = []
+    # Cold email only to addresses the company printed on its own website,
+    # with no "no unsolicited email" notice beside them. Australia's Spam Act
+    # 2003 rests inferred consent on such conspicuous publication, so an
+    # Australian sender relying on it turns this on. Addresses built from a
+    # pattern, found through a lookup or imported are held at send time, as
+    # is anyone found before Sellbird recorded where addresses came from;
+    # the Writer doesn't draft for them. Replies are never held by it.
+    published_addresses_only: bool = False
 
     @field_validator("postal_address", "opt_out_line", mode="before")
     @classmethod

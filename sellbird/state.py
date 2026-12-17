@@ -679,6 +679,16 @@ MIGRATIONS: list[str] = [
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, approved_at TIMESTAMP, posted_at TIMESTAMP);
     CREATE INDEX IF NOT EXISTS idx_social_posts_status ON social_posts(status, created_at);
     """,
+    # ── v24: where each address came from ──
+    # published (printed on the company's own site), published_refused
+    # (printed beside a "no unsolicited email" notice), pattern, lookup or
+    # import (sellbird.models.prospect.EMAIL_SOURCE_*). Existing rows stay ''
+    # (unknown), which compliance.published_addresses_only treats as not
+    # published: an address whose source wasn't recorded is never assumed
+    # to have been published.
+    """
+    ALTER TABLE prospects ADD COLUMN email_source TEXT DEFAULT '';
+    """,
 ]
 
 # The deal on a person (set_deal) and the agent's request log.
@@ -926,6 +936,7 @@ class StateManager:
         d["email_verified"] = bool(d.get("email_verified", 0))
         d["phone_verified"] = bool(d.get("phone_verified", 0))
         d["email_status"] = d.get("email_status") or ""
+        d["email_source"] = d.get("email_source") or ""
         d["timezone"] = d.get("timezone") or ""
         return Prospect(**d)
 
@@ -943,16 +954,16 @@ class StateManager:
             cursor = await db.execute(
                 """INSERT OR IGNORE INTO prospects
                    (id, company_id, first_name, last_name, email, email_verified,
-                    email_status, phone, phone_verified, linkedin_url, title,
+                    email_status, email_source, phone, phone_verified, linkedin_url, title,
                     seniority, department, source, source_url, status, score,
                     personalization_notes, company, industry, company_size,
                     created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     prospect.id, prospect.company_id,
                     prospect.first_name, prospect.last_name,
                     prospect.email, int(prospect.email_verified),
-                    prospect.email_status,
+                    prospect.email_status, prospect.email_source,
                     prospect.phone, int(prospect.phone_verified),
                     prospect.linkedin_url, prospect.title,
                     prospect.seniority, prospect.department,
@@ -1825,18 +1836,23 @@ class StateManager:
                 return self._prospect_from_row(row) if row else None
 
     async def update_prospect_email(
-        self, prospect_id: str, email: str, email_status: str
+        self, prospect_id: str, email: str, email_status: str,
+        email_source: str | None = None,
     ):
-        """Set a prospect's email + honesty status (verified/risky/guess/invalid)."""
+        """Set a prospect's email + honesty status (verified/risky/guess/invalid).
+
+        ``email_source`` is where a new address came from; None keeps the one
+        on file (the same address with a new status, after a bounce)."""
         async with self._connect() as db:
             await db.execute(
                 """UPDATE prospects
-                   SET email = ?, email_status = ?, email_verified = ?, updated_at = ?
+                   SET email = ?, email_status = ?, email_verified = ?,
+                       email_source = COALESCE(?, email_source), updated_at = ?
                    WHERE id = ?""",
                 (
                     _norm(email), email_status,
                     1 if email_status == "verified" else 0,
-                    _utcnow().isoformat(), prospect_id,
+                    email_source, _utcnow().isoformat(), prospect_id,
                 ),
             )
             await db.commit()
@@ -3142,28 +3158,39 @@ class StateManager:
                         return True
         return False
 
-    async def count_writable_prospects(self) -> int:
-        """New prospects the Writer can draft for (a deliverable email)."""
+    async def count_writable_prospects(self, published_only: bool = False) -> int:
+        """New prospects the Writer can draft for (a deliverable email).
+
+        With ``published_only`` (compliance.published_addresses_only) the
+        Writer also skips any address the company didn't publish itself, so
+        those don't count: counted, they would make the heartbeat choose
+        write_campaign every cycle with nothing to write, and Scout never ran.
+        """
         marks = ",".join("?" for _ in WRITABLE_EMAIL_STATUSES)
+        published = "AND COALESCE(email_source, '') = 'published'" if published_only else ""
         async with self._connect() as db:
             async with db.execute(
                 f"""SELECT COUNT(*) FROM prospects p
                     WHERE status = 'new' AND email != ''
-                      AND email_status IN ({marks}) AND NOT {_company_answered('p')}""",
+                      AND email_status IN ({marks}) {published}
+                      AND NOT {_company_answered('p')}""",
                 WRITABLE_EMAIL_STATUSES,
             ) as cursor:
                 return (await cursor.fetchone())[0]
 
-    async def count_recent_unusable_prospects(self, hours: int = 24) -> int:
-        """New prospects found in the last ``hours`` that the Writer can't use."""
+    async def count_recent_unusable_prospects(self, hours: int = 24,
+                                              published_only: bool = False) -> int:
+        """New prospects found in the last ``hours`` that the Writer can't use
+        (with ``published_only``, an address the company didn't publish too)."""
         since = (_utcnow() - timedelta(hours=hours)).isoformat()
         marks = ",".join("?" for _ in WRITABLE_EMAIL_STATUSES)
+        published = "AND COALESCE(email_source, '') = 'published'" if published_only else ""
         async with self._connect() as db:
             async with db.execute(
                 f"""SELECT COUNT(*) FROM prospects
                     WHERE status = 'new'
                       AND NOT (COALESCE(email, '') != ''
-                               AND COALESCE(email_status, '') IN ({marks}))
+                               AND COALESCE(email_status, '') IN ({marks}) {published})
                       AND datetime(created_at) >= datetime(?)""",
                 (*WRITABLE_EMAIL_STATUSES, since),
             ) as cursor:
@@ -3607,7 +3634,13 @@ class StateManager:
 
     # ── Summary for Decision Making ──
 
-    async def get_state_summary(self) -> dict:
+    async def get_state_summary(self, published_only: bool = False) -> dict:
+        """Pipeline counts for the heartbeat and `sellbird status`.
+
+        ``published_only`` is compliance.published_addresses_only: the Writer
+        skips unpublished addresses then, so the counts that decide each
+        cycle's work must skip them too.
+        """
         prospect_counts = await self.count_prospects_by_status()
         today = date.today().isoformat()
         async with self._connect() as db:
@@ -3640,10 +3673,14 @@ class StateManager:
             # The 'new' prospects the Writer can act on. A guessed or invalid
             # address stays 'new' forever, so deciding from the raw count
             # would keep choosing write_campaign with nothing to write.
-            "writable_prospects": await self.count_writable_prospects(),
+            "writable_prospects": await self.count_writable_prospects(published_only),
             # Unusable ones found in the last day: the heartbeat pauses
             # prospecting for the day when these alone fill the backlog.
-            "recent_unusable_prospects": await self.count_recent_unusable_prospects(),
+            "recent_unusable_prospects": await self.count_recent_unusable_prospects(
+                published_only=published_only),
+            # Whether those two counts left out unpublished addresses, so the
+            # notice explaining a pause can say why.
+            "published_only": published_only,
             "draft_campaigns": draft_campaigns,
             "active_campaigns": active_campaigns,
             # The kill switch: native sending stages nothing while it's set.

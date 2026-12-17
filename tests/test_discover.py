@@ -11,6 +11,7 @@ import json
 import os
 from contextlib import closing
 import tempfile
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -1031,6 +1032,76 @@ async def test_a_query_the_mirrors_reject_fails_at_the_first_one(monkeypatch):
     assert seen == list(D.OpenStreetMap.ENDPOINTS[:1]), "a rejected query is not a mirror problem"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", [
+    httpx.Response(406, text="<html>406 Not Acceptable</html>"),
+    httpx.Response(403, text="Forbidden"),
+    # One mirror sends its own database error as a 200 HTML page.
+    httpx.Response(200, text="<html>runtime error: open64: No such file</html>"),
+    httpx.Response(200, json={"error": "You are banned from this instance."}),
+])
+async def test_a_mirror_that_refuses_us_hands_over_to_the_next(refusal, monkeypatch):
+    """A 406 from the main instance, or one mirror's broken database, is that
+    mirror's problem: the next one may well answer."""
+    monkeypatch.setattr(D.OpenStreetMap, "BACKOFF", 0.0)
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        if len(seen) == 1:
+            return refusal
+        return httpx.Response(200, json={"elements": [{
+            "type": "node", "id": 11,
+            "tags": {"name": "Tidewater Plumbing", "craft": "plumber"},
+        }]})
+
+    provider = D.OpenStreetMap()
+    async with _client(handler) as client:
+        out = await provider.fetch(client, {}, D.DiscoveryQuery(
+            term="plumber", coordinate="39.7,-104.9,40"))
+    assert [b.name for b in out] == ["Tidewater Plumbing"]
+    assert seen == list(D.OpenStreetMap.ENDPOINTS[:2])
+
+
+@pytest.mark.asyncio
+async def test_every_mirror_refusing_names_what_each_one_said(monkeypatch):
+    monkeypatch.setattr(D.OpenStreetMap, "BACKOFF", 0.0)
+    answers = iter((httpx.Response(406, text="no"),
+                    httpx.Response(200, text="<html>runtime error</html>"),
+                    httpx.Response(504, text="")))
+
+    provider = D.OpenStreetMap()
+    with pytest.raises(RuntimeError) as raised:
+        async with _client(lambda request: next(answers)) as client:
+            await provider.fetch(client, {}, D.DiscoveryQuery(
+                term="roofer", coordinate="39.7,-104.9,40"))
+    message = str(raised.value)
+    hosts = [u.split("/")[2] for u in D.OpenStreetMap.ENDPOINTS]
+    assert message.startswith("No Overpass mirror could answer")
+    assert f"{hosts[0]} refused the request (406)" in message
+    assert f"{hosts[1]} answered with something other than JSON" in message
+    assert f"{hosts[2]} answered 504" in message
+
+
+@pytest.mark.asyncio
+async def test_overpass_gets_the_query_form_encoded():
+    """POSTed as data=<query>, the API's documented form: the main instance
+    answered a bare query body with 406."""
+    seen = {}
+
+    def handler(request):
+        seen["type"] = request.headers.get("content-type", "")
+        seen["form"] = parse_qs(request.content.decode())
+        return httpx.Response(200, json={"elements": []})
+
+    provider = D.OpenStreetMap()
+    async with _client(handler) as client:
+        await provider.fetch(client, {}, D.DiscoveryQuery(
+            term="roofer", coordinate="39.7,-104.9,40"))
+    assert seen["type"].startswith("application/x-www-form-urlencoded")
+    assert seen["form"]["data"][0].startswith("[out:json]")
+
+
 def test_the_mirrors_are_separate_instances():
     """overpass.private.coffee resolved to the same address as
     overpass.kumi.systems, so the list held three URLs and two servers: a 502
@@ -1052,7 +1123,7 @@ async def test_overpass_asks_for_a_budget_a_queued_mirror_can_meet(monkeypatch):
 
     def handler(request):
         seen["read"] = (request.extensions.get("timeout") or {}).get("read")
-        seen["body"] = request.content.decode()
+        seen["body"] = parse_qs(request.content.decode())["data"][0]
         return httpx.Response(200, json={"elements": []})
 
     provider = D.OpenStreetMap()

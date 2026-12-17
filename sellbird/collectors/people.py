@@ -1034,3 +1034,37 @@ def emails_on_page(html: str) -> list[str]:
         if domain.rpartition(".")[2] in _KNOWN_TLDS:
             add(f"{m.group(1)}@{domain}")
     return found
+
+
+# A notice that the addresses on a page are not for unsolicited commercial
+# email. Under Australia's Spam Act 2003 (Schedule 2, clause 4) an address
+# published with such a statement gives no inferred consent, and other
+# countries' rules read it the same way. Matched anywhere on the page, so an
+# address shares the fate of its page: over-reading only costs an email.
+_NO_SOLICITING = re.compile(
+    r"""(?ix)
+    \bno\s+unsolicited\b
+    | \bunsolicited\s+(?:commercial\s+)?(?:e-?mails?|electronic\s+messages|messages|marketing|sales|offers|solicitations?)
+          \s+(?:(?:are|is)\s+)?(?:not\s+(?:welcome|accepted|wanted|permitted)|unwelcome|prohibited)
+    | \b(?:do\s+not|don['’]t|please\s+do\s+not|please\s+don['’]t|we\s+do\s+not|we\s+don['’]t)
+          \s+(?:send|accept|want|wish\s+to\s+receive|consent\s+to(?:\s+receiv(?:e|ing))?)
+          \s+(?:us\s+)?(?:any\s+)?(?:unsolicited|marketing|sales|commercial|promotional|spam)\b
+    | \bnot\s+(?:to\s+be\s+)?(?:used\s+)?for\s+(?:unsolicited|marketing|sales|commercial|promotional)\s+
+          (?:e-?mails?|messages|purposes|offers|contact)
+    | \bno\s+(?:sales|marketing|cold)\s+(?:e-?mails?|calls\s+or\s+e-?mails?|enquiries|inquiries|solicitations?|pitches)\b
+    | \bno\s+solicit(?:ing|ations?)\b
+    """
+)
+
+
+def refuses_commercial_email(html: str) -> bool:
+    """Does the page say its addresses are not for unsolicited commercial email?
+
+    "No unsolicited emails please", "We do not accept unsolicited sales
+    emails", "This address is not to be used for marketing purposes", "No
+    solicitations". Read from the visible text only (scripts and styles
+    dropped), so a marketing script's name can't trip it.
+    """
+    text = unquote(html_lib.unescape(_strip_code((html or "")[:MAX_PAGE_CHARS])))
+    plain = re.sub(r"\s+", " ", re.sub(r"(?s)<[^>]+>", " ", text))
+    return bool(_NO_SOLICITING.search(plain))

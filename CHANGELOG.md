@@ -9,6 +9,21 @@ minor versions can still change behaviour.
 
 ### Added
 
+- **Send only to published addresses (`compliance.published_addresses_only`).**
+  Australia's Spam Act 2003 lets business email rely on inferred consent only
+  when the address was conspicuously published, with no notice refusing
+  unsolicited commercial email, and an address Sellbird builds from a pattern
+  never was. Each person now records where their address came from
+  (`published`, `published_refused`, `pattern`, `lookup` or `import`), and a
+  page saying "no unsolicited emails" or the like marks the addresses on it.
+  With the setting on, the Writer drafts only for published addresses, the
+  send gate fails cold email to any other (approved or not) with the reason,
+  and Precleared is told the addresses it checks were published. The
+  heartbeat and `sellbird status` count only published addresses as ready to
+  write for, so people Sellbird may not email never hold the Writer's turn and
+  stop prospecting. Replies are untouched, and people found before this
+  release count as not published.
+
 - **OpenStreetMap finds restaurants and cafes.** The free source had no
   food-and-drink categories, so an ICP of restaurants or cafes stopped with
   "OpenStreetMap has no category". `restaurant`, `cafe` and `coffee` now map
@@ -16,6 +31,17 @@ minor versions can still change behaviour.
   `restoran`, `lokanta`, `meyhane` (restaurants and bars) and `kafe`.
 
 ### Fixed
+
+- **OpenStreetMap searches survive a mirror that refuses or breaks.** The
+  main Overpass instance answered every query with 406 Not Acceptable while
+  the second mirror sent its own database error as a 200 page, and a 406 (or
+  any refusal besides throttling) stopped the search at the first mirror
+  instead of trying the next. Now any mirror that refuses, errors or answers
+  with something other than Overpass JSON hands over to the next, and when
+  all fail the error names what each one said; a 400, our own bad query,
+  still stops at the first. Queries go form-encoded (`data=`), the API's
+  documented request, and `maps.mail.ru` joins as a third full-planet
+  mirror, checked with `scripts/diagnose_overpass.py --coverage`.
 
 - **An Overpass refusal is an error, not an empty market.** Overpass answers
   a ban or a runtime error (a query timeout, say) with a 200 and an `error` or

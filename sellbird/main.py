@@ -13,7 +13,7 @@ from sellbird.extensions import run_tick_steps
 from sellbird.sending_mode import sync_sending_mode
 from sellbird.config import (
     ConfigError, load_config, load_env, SellbirdConfig, legacy_sending_held, sending_notice,
-    compliance_notice, send_window_of,
+    compliance_notice, compliance_of, send_window_of,
 )
 from sellbird.integrations.mail_provider import NATIVE_PROVIDERS
 from sellbird.pidfile import (
@@ -127,6 +127,13 @@ def seconds_until_quiet_hours_end(config: SellbirdConfig) -> int:
 PROSPECT_BACKLOG = 20
 
 
+def published_only_of(config) -> bool:
+    """compliance.published_addresses_only: the Writer then drafts only for
+    addresses the company published itself, so the counts that pick each
+    cycle's work must leave the rest out (see StateManager.get_state_summary)."""
+    return bool(getattr(compliance_of(config), "published_addresses_only", False))
+
+
 def _new_counts(summary: dict) -> tuple[int, int]:
     """(all 'new' prospects, the ones the Writer can draft for)."""
     prospects = summary.get("prospects") or {}
@@ -142,6 +149,15 @@ def unusable_backlog_notice(summary: dict) -> str:
     recent = summary.get("recent_unusable_prospects", 0) or 0
     if writable or recent < PROSPECT_BACKLOG:
         return ""
+    if summary.get("published_only"):
+        return (
+            f"Sellbird found {recent} prospects in the last day, but none has a verified "
+            "or catch-all address the company published on its own site "
+            "(compliance.published_addresses_only), so it paused prospecting for about "
+            "a day to save search and verifier credits. Addresses built from a pattern, "
+            "looked up or imported are never emailed with this setting on. "
+            "`sellbird export --all` exports the list as it is."
+        )
     return (
         f"Sellbird found {recent} prospects in the last day, but none has a verified "
         "or catch-all email, so it paused prospecting for about a day to save search "
@@ -170,7 +186,7 @@ async def decide_next_action(
     stayed open, and one waiting on the prospect can stay open for weeks.
     """
     if summary is None:
-        summary = await state.get_state_summary()
+        summary = await state.get_state_summary(published_only=published_only_of(config))
 
     # Only prospects the Writer can draft for trigger writing: one with a
     # guessed email stays 'new' for good, and counting it starved Scout.
@@ -405,7 +421,8 @@ async def heartbeat(stop_event: asyncio.Event | None = None):
                 action = "quiet_hours_send"
             else:
                 logger.info("Checking pipeline state...")
-                summary = await state.get_state_summary()
+                summary = await state.get_state_summary(
+                    published_only=published_only_of(config))
                 action = await decide_next_action(brain, state, config, summary=summary)
 
             # 5. Execute — run independent agents in parallel where possible

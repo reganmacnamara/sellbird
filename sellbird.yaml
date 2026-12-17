@@ -137,6 +137,12 @@ compliance:
   do_not_contact: []
   #   - "competitor.example"
   #   - "jane@acme.example"
+  # Cold email only to addresses a company printed on its own website (no
+  # "no unsolicited email" notice beside them). Australia's Spam Act rests
+  # inferred consent on that, so an Australian sender turns this on. Addresses
+  # built from a pattern, found through a lookup or imported are then held.
+  # See docs/deliverability.md.
+  published_addresses_only: false
   precleared:
     enabled: false
     sender_country: ""          # where your business is based: GB, US, CA, DE, FR, AU,

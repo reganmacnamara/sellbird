@@ -1066,9 +1066,14 @@ class OpenStreetMap(DiscoveryProvider):
     # produce. Vet a candidate with
     # `python scripts/diagnose_overpass.py --coverage <url>` before adding it;
     # independence at the DNS level is not enough.
+    #
+    # maps.mail.ru (VK Maps) passed that check in December 2026: 42 cafes in
+    # the square kilometre, in under 8s, on a day overpass-api.de refused us
+    # and overpass.kumi.systems answered every query with a database error.
     ENDPOINTS = (
         "https://overpass-api.de/api/interpreter",
         "https://overpass.kumi.systems/api/interpreter",
+        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     )
     # Overpass etiquette for a shipped tool: modest volume, no parallelism.
     MIN_INTERVAL = 2.0
@@ -1143,6 +1148,28 @@ class OpenStreetMap(DiscoveryProvider):
                 return tags
         return []
 
+    @staticmethod
+    def _answer(r: httpx.Response) -> tuple[dict | None, str]:
+        """The JSON a mirror answered with, or what was wrong with it.
+
+        Overpass reports refusals (bans, runtime errors) with a 200 and an
+        "error" or "remark" field instead of elements, and some mirrors
+        answer with an HTML page (one sends its own database error that
+        way). Either way there is no answer there, and returning [] would
+        pass it off as an empty market."""
+        try:
+            data = r.json()
+        except ValueError:
+            return None, ("answered with something other than JSON (often a "
+                          "mirror's error page)")
+        if not isinstance(data, dict):
+            return None, "answered with unexpected JSON"
+        problem = data.get("error") or (
+            data.get("remark") if "error" in str(data.get("remark") or "").lower() else "")
+        if problem:
+            return None, f"refused the query: {str(problem)[:200]}"
+        return data, ""
+
     async def fetch(self, client, env, query):
         if not query.coordinate:
             logger.warning("osm: no coordinate for %r — Overpass needs a "
@@ -1164,52 +1191,60 @@ class OpenStreetMap(DiscoveryProvider):
         body = (f"[out:json][timeout:{self.SERVER_TIMEOUT}];({clauses});"
                 f"out center {query.limit};")
 
-        # Overpass is a free volunteer service and throttles, 502s and times
-        # out readily under load. Walk the mirrors, then RAISE: returning []
-        # would make a throttled run look exactly like a market with no
-        # businesses in it.
+        # Overpass is a free volunteer service and throttles, 502s, times
+        # out, refuses clients and breaks readily. Walk the mirrors, then
+        # RAISE: returning [] would make a failed run look exactly like a
+        # market with no businesses in it. Only a 400 (our query is wrong,
+        # so every mirror would say the same) stops at the first one.
         headers = {"User-Agent": "Sellbird/0.1 (open-source sales agent; "
                                  "github.com/ethanplusai/sellbird)"}
-        r = None
+        data = None
+        problems: list[str] = []
+        transient = True
         for i, endpoint in enumerate(self.ENDPOINTS):
+            host = endpoint.split("/")[2]
             if i:
                 await asyncio.sleep(self.BACKOFF)
             try:
-                r = await client.post(endpoint, content=body.encode(),
+                # Form-encoded as data=, the API's documented request: the
+                # main instance answered a bare query body with 406.
+                r = await client.post(endpoint, data={"data": body},
                                       headers=headers,
                                       timeout=self.HTTP_TIMEOUT)
             except httpx.HTTPError as e:
                 logger.warning("osm: %s unreachable (%s)", endpoint, e)
+                problems.append(f"{host} unreachable")
                 continue
-            if r.status_code not in self.RETRY_STATUSES:
-                break
-            logger.warning("osm: %s is throttling or down (%s) — trying the "
-                           "next mirror", endpoint, r.status_code)
-        else:
+            if r.status_code in self.RETRY_STATUSES:
+                logger.warning("osm: %s is throttling or down (%s) — trying the "
+                               "next mirror", endpoint, r.status_code)
+                problems.append(f"{host} answered {r.status_code}")
+                continue
+            if r.status_code == 400:
+                r.raise_for_status()
+            transient = False
+            if r.status_code >= 400:
+                # 403, 406...: this mirror won't serve us, another may.
+                logger.warning("osm: %s refused the request (%s) — trying the "
+                               "next mirror", endpoint, r.status_code)
+                problems.append(f"{host} refused the request ({r.status_code})")
+                continue
+            data, problem = self._answer(r)
+            if problem:
+                logger.warning("osm: %s %s — trying the next mirror", endpoint, problem)
+                problems.append(f"{host} {problem}")
+                continue
+            break
+        if data is None:
+            if transient:
+                raise RuntimeError(
+                    "Every public Overpass mirror is unavailable or throttling "
+                    "right now. This is free volunteer infrastructure — wait a few "
+                    "minutes and re-run, or use a paid provider for bulk work. "
+                    f"({'; '.join(problems)})")
             raise RuntimeError(
-                "Every public Overpass mirror is unavailable or throttling "
-                "right now. This is free volunteer infrastructure — wait a few "
-                "minutes and re-run, or use a paid provider for bulk work.")
-        if r is None:
-            raise RuntimeError("Could not reach any Overpass mirror.")
-        r.raise_for_status()
-
-        # Overpass reports refusals (bans, runtime errors) with a 200 and an
-        # "error" or "remark" field instead of elements, and some mirrors
-        # answer with an HTML page. Either way there is no answer here, and
-        # returning [] would pass it off as an empty market.
-        try:
-            data = r.json()
-        except ValueError:
-            raise RuntimeError(
-                "Overpass answered with something other than JSON (often a "
-                "mirror's error page). Re-run later or use a paid provider.")
-        if not isinstance(data, dict):
-            raise RuntimeError("Overpass answered with unexpected JSON.")
-        problem = data.get("error") or (
-            data.get("remark") if "error" in str(data.get("remark") or "").lower() else "")
-        if problem:
-            raise RuntimeError(f"Overpass refused the query: {str(problem)[:200]}")
+                "No Overpass mirror could answer: " + "; ".join(problems)
+                + ". Re-run later or use a paid provider.")
 
         out = []
         for el in data.get("elements") or []:

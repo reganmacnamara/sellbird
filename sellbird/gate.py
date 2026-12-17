@@ -167,6 +167,25 @@ def do_not_contact_domain_match(domain: str, entries) -> str:
     return ""
 
 
+_NOT_PUBLISHED = {
+    "published_refused": "their site says its addresses aren't for unsolicited commercial email",
+    "pattern": "the address was built from a pattern, not published on their site",
+    "lookup": "the address came from a lookup, not from their own site",
+    "import": "the address was imported, not found published on their site",
+    "": "where this address came from wasn't recorded (found before Sellbird tracked it)",
+}
+
+
+def unpublished_reason(prospect) -> str:
+    """Why a prospect's address doesn't count as published by the company
+    itself (compliance.published_addresses_only), or "" when it does."""
+    source = (getattr(prospect, "email_source", "") or "").strip()
+    if source == "published":
+        return ""
+    why = _NOT_PUBLISHED.get(source, f"the address came from '{source}', not from their own site")
+    return f"not a published address: {why} (compliance.published_addresses_only)"
+
+
 def pre_send_check(
     to_email: str,
     subject: str,
@@ -176,11 +195,14 @@ def pre_send_check(
     kind: str = "sequence",
     postal_address: str = "",
     do_not_contact=(),
+    published_only: bool = False,
 ) -> GateResult:
     """Run every deterministic check. Returns ok=False with reasons on any hit.
 
     postal_address: when set, a cold (sequence) email must carry it (CAN-SPAM).
     do_not_contact: addresses and domains that must never be emailed at all.
+    published_only: a cold email's address must be one the company printed
+        on its own site (compliance.published_addresses_only).
     """
     reasons: list[str] = []
     subject = (subject or "").strip()
@@ -205,6 +227,10 @@ def pre_send_check(
             reasons.append(
                 f"email_status '{prospect.email_status or 'guess'}' is not deliverable"
             )
+        if kind == "sequence" and published_only:
+            problem = unpublished_reason(prospect)
+            if problem:
+                reasons.append(problem)
 
     # Content sanity
     if not subject:

@@ -117,7 +117,8 @@ def query_once(client, url, query=QUERY):
     """One minimal Overpass query. No retry — that is Sellbird's job, not ours."""
     t0 = time.perf_counter()
     try:
-        r = client.post(url, content=query.encode(), headers=HEADERS)
+        # Form-encoded as data=, the way Sellbird sends its queries.
+        r = client.post(url, data={"data": query}, headers=HEADERS)
     except httpx.HTTPError as e:
         return None, classify(e), time.perf_counter() - t0
     return r, "", time.perf_counter() - t0

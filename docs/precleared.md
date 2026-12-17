@@ -29,6 +29,11 @@ compliance:
 Quote `prospect_country` (YAML reads an unquoted `NO` as false).
 `sellbird setup` asks the same questions.
 
+With `compliance.published_addresses_only: true`, Sellbird sends
+`address_source: "published"` whatever this setting says: the send gate stops
+every address the company didn't print on its own site before the check runs,
+so each address Precleared is asked about was published.
+
 ## What is sent
 
 One request per new address: the address, `sender_country`,

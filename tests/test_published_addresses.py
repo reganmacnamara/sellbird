@@ -27,6 +27,7 @@ from sellbird.collectors.people import refuses_commercial_email
 from sellbird.config import ComplianceConfig, PreclearedConfig
 from sellbird.gate import pre_send_check, unpublished_reason
 from sellbird.integrations.precleared import PreclearedClient
+from sellbird.main import PROSPECT_BACKLOG, decide_next_action, unusable_backlog_notice
 from sellbird.models.prospect import (
     EMAIL_SOURCE_IMPORT, EMAIL_SOURCE_LOOKUP, EMAIL_SOURCE_PATTERN, EMAIL_SOURCE_PUBLISHED,
     EMAIL_SOURCE_REFUSED, Prospect,
@@ -279,6 +280,83 @@ async def test_with_the_setting_off_the_writer_drafts_for_everyone(state):
     guessed = await state.add_prospect(person(EMAIL_SOURCE_PATTERN))
     await Writer(FakeBrain(reply=GOOD), state, writer_config(), None).run()
     assert await status(state, guessed) == "queued"
+
+
+# ── the heartbeat ──
+# The Writer skips unpublished addresses, so the counts that choose each
+# cycle's work must skip them too. Counted, a pattern-built address left 'new'
+# made the heartbeat choose write_campaign every cycle while the Writer wrote
+# nothing, and Scout never prospected again.
+
+def heartbeat_config(published_only):
+    return SimpleNamespace(
+        compliance=ComplianceConfig(published_addresses_only=published_only),
+        channels=SimpleNamespace(email=SimpleNamespace(provider="gmail", require_approval=True)),
+    )
+
+
+async def add_people(state, n, source, email_status="verified"):
+    for i in range(n):
+        await state.add_prospect(person(
+            source, first_name=f"P{i}", company=f"Co {source or 'unknown'} {email_status} {i}",
+            email=f"p{i}@{source or 'unknown'}-{email_status}-{i}.example", email_status=email_status))
+
+
+@pytest.mark.asyncio
+async def test_only_published_addresses_count_as_ready_to_write(state):
+    await add_people(state, 2, EMAIL_SOURCE_PUBLISHED)
+    await add_people(state, 1, EMAIL_SOURCE_PUBLISHED, "risky")
+    await add_people(state, 1, EMAIL_SOURCE_PUBLISHED, "guess")
+    for source in (EMAIL_SOURCE_PATTERN, EMAIL_SOURCE_LOOKUP, EMAIL_SOURCE_IMPORT,
+                   EMAIL_SOURCE_REFUSED, ""):
+        await add_people(state, 2, source)
+    assert (await state.get_state_summary(published_only=True))["writable_prospects"] == 3
+    assert (await state.get_state_summary())["writable_prospects"] == 13
+
+
+@pytest.mark.asyncio
+async def test_unpublished_addresses_alone_lead_back_to_prospecting(state):
+    await add_people(state, 3, EMAIL_SOURCE_PATTERN)
+    assert await decide_next_action(None, state, heartbeat_config(True)) == "prospect"
+    assert await decide_next_action(None, state, heartbeat_config(False)) == "write_campaign"
+
+
+@pytest.mark.asyncio
+async def test_a_published_address_is_still_written_for(state):
+    await add_people(state, 3, EMAIL_SOURCE_PATTERN)
+    await add_people(state, 1, EMAIL_SOURCE_PUBLISHED)
+    assert await decide_next_action(None, state, heartbeat_config(True)) == "write_campaign"
+
+
+@pytest.mark.asyncio
+async def test_once_the_writer_is_done_sellbird_goes_back_to_prospecting(state):
+    await add_people(state, 1, EMAIL_SOURCE_PUBLISHED)
+    await add_people(state, 4, EMAIL_SOURCE_PATTERN)
+    cfg = writer_config()
+    cfg.compliance = ComplianceConfig(published_addresses_only=True)
+    await Writer(FakeBrain(reply=GOOD), state, cfg, None).run()
+    summary = await state.get_state_summary(published_only=True)
+    assert summary["prospects"]["new"] == 4 and summary["writable_prospects"] == 0
+    # The draft goes out first, as it always does...
+    assert await decide_next_action(None, state, heartbeat_config(True), summary=summary) == "send_campaign"
+    for campaign in await state.get_campaigns_by_status("draft"):
+        await state.update_campaign(campaign.id, status="active")  # what the Sender does
+    # ...then the four pattern-built addresses don't hold the Writer's turn.
+    assert await decide_next_action(None, state, heartbeat_config(True)) == "prospect"
+
+
+@pytest.mark.asyncio
+async def test_a_day_of_unpublished_addresses_pauses_prospecting_and_says_why(state):
+    # Without the pause, Scout would spend search and verifier credits every
+    # cycle on people the setting never lets Sellbird email.
+    await add_people(state, PROSPECT_BACKLOG, EMAIL_SOURCE_PATTERN)
+    summary = await state.get_state_summary(published_only=True)
+    assert await decide_next_action(None, state, heartbeat_config(True), summary=summary) == "idle"
+    notice = unusable_backlog_notice(summary)
+    assert "published_addresses_only" in notice and "about a day" in notice
+    assert "Add an email verifier key" not in notice
+    # With the setting off the same people are writable, and nothing pauses.
+    assert unusable_backlog_notice(await state.get_state_summary()) == ""
 
 
 # ── Precleared ──

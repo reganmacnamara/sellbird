@@ -18,8 +18,11 @@ minor versions can still change behaviour.
   page saying "no unsolicited emails" or the like marks the addresses on it.
   With the setting on, the Writer drafts only for published addresses, the
   send gate fails cold email to any other (approved or not) with the reason,
-  and Precleared is told the addresses it checks were published. Replies are
-  untouched, and people found before this release count as not published.
+  and Precleared is told the addresses it checks were published. The
+  heartbeat and `sellbird status` count only published addresses as ready to
+  write for, so people Sellbird may not email never hold the Writer's turn and
+  stop prospecting. Replies are untouched, and people found before this
+  release count as not published.
 
 - **OpenStreetMap finds restaurants and cafes.** The free source had no
   food-and-drink categories, so an ICP of restaurants or cafes stopped with

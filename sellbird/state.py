@@ -3158,28 +3158,39 @@ class StateManager:
                         return True
         return False
 
-    async def count_writable_prospects(self) -> int:
-        """New prospects the Writer can draft for (a deliverable email)."""
+    async def count_writable_prospects(self, published_only: bool = False) -> int:
+        """New prospects the Writer can draft for (a deliverable email).
+
+        With ``published_only`` (compliance.published_addresses_only) the
+        Writer also skips any address the company didn't publish itself, so
+        those don't count: counted, they would make the heartbeat choose
+        write_campaign every cycle with nothing to write, and Scout never ran.
+        """
         marks = ",".join("?" for _ in WRITABLE_EMAIL_STATUSES)
+        published = "AND COALESCE(email_source, '') = 'published'" if published_only else ""
         async with self._connect() as db:
             async with db.execute(
                 f"""SELECT COUNT(*) FROM prospects p
                     WHERE status = 'new' AND email != ''
-                      AND email_status IN ({marks}) AND NOT {_company_answered('p')}""",
+                      AND email_status IN ({marks}) {published}
+                      AND NOT {_company_answered('p')}""",
                 WRITABLE_EMAIL_STATUSES,
             ) as cursor:
                 return (await cursor.fetchone())[0]
 
-    async def count_recent_unusable_prospects(self, hours: int = 24) -> int:
-        """New prospects found in the last ``hours`` that the Writer can't use."""
+    async def count_recent_unusable_prospects(self, hours: int = 24,
+                                              published_only: bool = False) -> int:
+        """New prospects found in the last ``hours`` that the Writer can't use
+        (with ``published_only``, an address the company didn't publish too)."""
         since = (_utcnow() - timedelta(hours=hours)).isoformat()
         marks = ",".join("?" for _ in WRITABLE_EMAIL_STATUSES)
+        published = "AND COALESCE(email_source, '') = 'published'" if published_only else ""
         async with self._connect() as db:
             async with db.execute(
                 f"""SELECT COUNT(*) FROM prospects
                     WHERE status = 'new'
                       AND NOT (COALESCE(email, '') != ''
-                               AND COALESCE(email_status, '') IN ({marks}))
+                               AND COALESCE(email_status, '') IN ({marks}) {published})
                       AND datetime(created_at) >= datetime(?)""",
                 (*WRITABLE_EMAIL_STATUSES, since),
             ) as cursor:
@@ -3623,7 +3634,13 @@ class StateManager:
 
     # ── Summary for Decision Making ──
 
-    async def get_state_summary(self) -> dict:
+    async def get_state_summary(self, published_only: bool = False) -> dict:
+        """Pipeline counts for the heartbeat and `sellbird status`.
+
+        ``published_only`` is compliance.published_addresses_only: the Writer
+        skips unpublished addresses then, so the counts that decide each
+        cycle's work must skip them too.
+        """
         prospect_counts = await self.count_prospects_by_status()
         today = date.today().isoformat()
         async with self._connect() as db:
@@ -3656,10 +3673,14 @@ class StateManager:
             # The 'new' prospects the Writer can act on. A guessed or invalid
             # address stays 'new' forever, so deciding from the raw count
             # would keep choosing write_campaign with nothing to write.
-            "writable_prospects": await self.count_writable_prospects(),
+            "writable_prospects": await self.count_writable_prospects(published_only),
             # Unusable ones found in the last day: the heartbeat pauses
             # prospecting for the day when these alone fill the backlog.
-            "recent_unusable_prospects": await self.count_recent_unusable_prospects(),
+            "recent_unusable_prospects": await self.count_recent_unusable_prospects(
+                published_only=published_only),
+            # Whether those two counts left out unpublished addresses, so the
+            # notice explaining a pause can say why.
+            "published_only": published_only,
             "draft_campaigns": draft_campaigns,
             "active_campaigns": active_campaigns,
             # The kill switch: native sending stages nothing while it's set.

@@ -19,7 +19,7 @@ import csv
 import io
 import re
 
-from sellbird.models.prospect import Prospect
+from sellbird.models.prospect import EMAIL_SOURCE_IMPORT, Prospect
 
 MAX_ROWS = 20_000
 _EMAIL_RE = re.compile(r"^[^@\s,;<>]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,63}$", re.I)
@@ -111,7 +111,7 @@ async def import_people(state, people: list[dict], *, check=None, dry_run: bool 
             first_name=person["first_name"], last_name=person["last_name"], email=email,
             email_status=status, email_verified=status == "verified", phone=person["phone"],
             linkedin_url=person["linkedin_url"], title=person["title"], company=person["company"],
-            source="import")
+            source="import", email_source=EMAIL_SOURCE_IMPORT)
         prospect_id = await state.add_prospect(prospect)
         await state.set_lead_source(prospect_id, "import")
         counts["added"] += 1

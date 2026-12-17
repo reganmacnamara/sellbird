@@ -48,7 +48,10 @@ from sellbird.integrations.email_finder import (
 )
 from sellbird.integrations.linkedin import LinkedInAutomation
 from sellbird.models.company import Company
-from sellbird.models.prospect import COMPANY_INBOX_SOURCE, Prospect
+from sellbird.models.prospect import (
+    COMPANY_INBOX_SOURCE, EMAIL_SOURCE_LOOKUP, EMAIL_SOURCE_PATTERN, EMAIL_SOURCE_PUBLISHED,
+    EMAIL_SOURCE_REFUSED, Prospect,
+)
 from sellbird.public_http import public_http_client
 from sellbird.state import StateManager
 from sellbird.untrusted import UNTRUSTED_RULE, fence
@@ -156,6 +159,10 @@ class Scout:
         self._site_evidence: dict[str, dict] = {}
         self._own_domains: dict[str, bool] = {}
         self._challenged: set[str] = set()
+        # Per site host: the addresses its own pages print ("published"),
+        # and those printed on a page that refuses unsolicited commercial
+        # email ("refused"). Feeds Prospect.email_source.
+        self._published: dict[str, dict[str, set[str]]] = {}
 
     async def run(self):
         """Main prospecting flow: find leads matching ICP."""
@@ -167,6 +174,7 @@ class Scout:
         self._seen_domains = set()
         self._site_reads, self._site_evidence, self._own_domains = {}, {}, {}
         self._challenged = set()
+        self._published = {}
 
         prospects_found = 0
 
@@ -662,6 +670,8 @@ class Scout:
                     email=person.get("value") or "",
                     email_status=email_status,
                     email_verified=(email_status == "verified"),
+                    email_source=self._address_source(
+                        person.get("value") or "", domain, otherwise=EMAIL_SOURCE_LOOKUP),
                     linkedin_url=person.get("linkedin") or "",
                     company=company.get("name") or self._domain_to_name(domain),
                     company_id=company["id"],
@@ -820,6 +830,7 @@ class Scout:
                             email=email,
                             email_status=email_status,
                             email_verified=(email_status == "verified"),
+                            email_source=self._address_source(email, domain),
                             linkedin_url=li_url,
                             company=company_name,
                             company_id=company_id,
@@ -1544,12 +1555,44 @@ Respond ONLY with the JSON array."""
 
         addresses: list[str] = []
         for _, html in site["pages"]:
-            for addr in people_mod.emails_on_page(html):
+            on_page = people_mod.emails_on_page(html)
+            self._note_published(domain, on_page, html)
+            for addr in on_page:
                 if addr not in addresses:
                     addresses.append(addr)
         site["addresses"] = addresses
         await self._learn_email_evidence(domain, addresses, found)
         return found
+
+    def _note_published(self, domain: str, addresses: list[str], html: str) -> None:
+        """Remember the addresses one of the company's own pages prints, and
+        whether that page says they're not for unsolicited commercial email."""
+        if not addresses:
+            return
+        notes = self.__dict__.setdefault("_published", {}).setdefault(
+            self._host(domain), {"published": set(), "refused": set()})
+        refuses = people_mod.refuses_commercial_email(html)
+        for addr in addresses:
+            addr = addr.strip().lower()
+            notes["published"].add(addr)
+            if refuses:
+                notes["refused"].add(addr)
+
+    def _address_source(self, email: str, domain: str,
+                        otherwise: str = EMAIL_SOURCE_PATTERN) -> str:
+        """Where ``email`` came from, for Prospect.email_source: published when
+        the company's own pages (read this cycle) print exactly this address,
+        published_refused when one that prints it refuses unsolicited
+        commercial email, else ``otherwise`` (how Sellbird got it)."""
+        email = (email or "").strip().lower()
+        if not email:
+            return ""
+        notes = getattr(self, "_published", {}).get(self._host(domain), {})
+        if email in notes.get("refused", ()):
+            return EMAIL_SOURCE_REFUSED
+        if email in notes.get("published", ()):
+            return EMAIL_SOURCE_PUBLISHED
+        return otherwise
 
     async def _learn_email_evidence(self, domain: str, addresses: list[str], found: list[dict]):
         """Published addresses → the domain's pattern (and the exact address of
@@ -1684,6 +1727,7 @@ Respond ONLY with the JSON array."""
                 email=email,
                 email_status=email_status,
                 email_verified=(email_status == "verified"),
+                email_source=self._address_source(email, domain),
                 company=company_name,
                 company_id=company_id,
                 title=title or ("Owner" if owner else ""),
@@ -1777,6 +1821,7 @@ Respond ONLY with the JSON array."""
             email=email,
             email_status=status,
             email_verified=(status == "verified"),
+            email_source=self._address_source(email, domain, otherwise=EMAIL_SOURCE_PUBLISHED),
             company=company_name,
             company_id=company_id,
             title="General inbox",
@@ -1816,7 +1861,9 @@ Respond ONLY with the JSON array."""
 
         candidates = []
         for _, text in pages:
-            for addr in people_mod.emails_on_page(text):
+            on_page = people_mod.emails_on_page(text)
+            self._note_published(domain, on_page, text)
+            for addr in on_page:
                 local, _, adomain = addr.partition("@")
                 if local not in INBOX_PREFERRED or addr in candidates:
                     continue

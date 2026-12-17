@@ -852,6 +852,8 @@ class Sender:
             prospect=prospect, allow_risky=allow_risky, kind=item["kind"],
             postal_address=compliance_of(self.config).postal_address,
             do_not_contact=live_do_not_contact(self.config),
+            published_only=bool(getattr(compliance_of(self.config),
+                                        "published_addresses_only", False)),
         )
         if not gate:
             logger.warning(

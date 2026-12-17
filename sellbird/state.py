@@ -679,6 +679,16 @@ MIGRATIONS: list[str] = [
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, approved_at TIMESTAMP, posted_at TIMESTAMP);
     CREATE INDEX IF NOT EXISTS idx_social_posts_status ON social_posts(status, created_at);
     """,
+    # ── v24: where each address came from ──
+    # published (printed on the company's own site), published_refused
+    # (printed beside a "no unsolicited email" notice), pattern, lookup or
+    # import (sellbird.models.prospect.EMAIL_SOURCE_*). Existing rows stay ''
+    # (unknown), which compliance.published_addresses_only treats as not
+    # published: an address whose source wasn't recorded is never assumed
+    # to have been published.
+    """
+    ALTER TABLE prospects ADD COLUMN email_source TEXT DEFAULT '';
+    """,
 ]
 
 # The deal on a person (set_deal) and the agent's request log.
@@ -926,6 +936,7 @@ class StateManager:
         d["email_verified"] = bool(d.get("email_verified", 0))
         d["phone_verified"] = bool(d.get("phone_verified", 0))
         d["email_status"] = d.get("email_status") or ""
+        d["email_source"] = d.get("email_source") or ""
         d["timezone"] = d.get("timezone") or ""
         return Prospect(**d)
 
@@ -943,16 +954,16 @@ class StateManager:
             cursor = await db.execute(
                 """INSERT OR IGNORE INTO prospects
                    (id, company_id, first_name, last_name, email, email_verified,
-                    email_status, phone, phone_verified, linkedin_url, title,
+                    email_status, email_source, phone, phone_verified, linkedin_url, title,
                     seniority, department, source, source_url, status, score,
                     personalization_notes, company, industry, company_size,
                     created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     prospect.id, prospect.company_id,
                     prospect.first_name, prospect.last_name,
                     prospect.email, int(prospect.email_verified),
-                    prospect.email_status,
+                    prospect.email_status, prospect.email_source,
                     prospect.phone, int(prospect.phone_verified),
                     prospect.linkedin_url, prospect.title,
                     prospect.seniority, prospect.department,
@@ -1825,18 +1836,23 @@ class StateManager:
                 return self._prospect_from_row(row) if row else None
 
     async def update_prospect_email(
-        self, prospect_id: str, email: str, email_status: str
+        self, prospect_id: str, email: str, email_status: str,
+        email_source: str | None = None,
     ):
-        """Set a prospect's email + honesty status (verified/risky/guess/invalid)."""
+        """Set a prospect's email + honesty status (verified/risky/guess/invalid).
+
+        ``email_source`` is where a new address came from; None keeps the one
+        on file (the same address with a new status, after a bounce)."""
         async with self._connect() as db:
             await db.execute(
                 """UPDATE prospects
-                   SET email = ?, email_status = ?, email_verified = ?, updated_at = ?
+                   SET email = ?, email_status = ?, email_verified = ?,
+                       email_source = COALESCE(?, email_source), updated_at = ?
                    WHERE id = ?""",
                 (
                     _norm(email), email_status,
                     1 if email_status == "verified" else 0,
-                    _utcnow().isoformat(), prospect_id,
+                    email_source, _utcnow().isoformat(), prospect_id,
                 ),
             )
             await db.commit()

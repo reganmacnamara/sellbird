@@ -9,6 +9,18 @@ minor versions can still change behaviour.
 
 ### Added
 
+- **Send only to published addresses (`compliance.published_addresses_only`).**
+  Australia's Spam Act 2003 lets business email rely on inferred consent only
+  when the address was conspicuously published, with no notice refusing
+  unsolicited commercial email, and an address Sellbird builds from a pattern
+  never was. Each person now records where their address came from
+  (`published`, `published_refused`, `pattern`, `lookup` or `import`), and a
+  page saying "no unsolicited emails" or the like marks the addresses on it.
+  With the setting on, the Writer drafts only for published addresses, the
+  send gate fails cold email to any other (approved or not) with the reason,
+  and Precleared is told the addresses it checks were published. Replies are
+  untouched, and people found before this release count as not published.
+
 - **OpenStreetMap finds restaurants and cafes.** The free source had no
   food-and-drink categories, so an ICP of restaurants or cafes stopped with
   "OpenStreetMap has no category". `restaurant`, `cafe` and `coffee` now map

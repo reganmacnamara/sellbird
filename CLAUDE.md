@@ -314,7 +314,7 @@ If they want it, ask one thing at a time:
 - Are all their prospects in one country? If so, set `prospect_country` to its two-letter code, quoted (for example `"US"`). Otherwise leave it empty.
 - Would they like a free key? Without one Precleared allows 10 checks a day; a free key allows 100 a day for its first 14 days, then 25. If they would, ask which email address to use and run `sellbird precleared-key --email <their address>`, which saves the key in `.env` as `PRECLEARED_API_KEY` without showing it. Precleared receives that address to make the key. Or they can get one at https://precleared.dev/get-key and put it in `.env` themselves.
 
-Leave `address_source` as `"unknown"`, since Sellbird builds most addresses from a learned pattern. Save the settings under `compliance.precleared` in `sellbird.local.yaml` if it exists (that file wins), otherwise in `sellbird.yaml`. `sellbird setup` asks the same questions.
+Leave `address_source` as `"unknown"`, since Sellbird builds most addresses from a learned pattern. An Australian sender should also hear about `compliance.published_addresses_only: true`: the Spam Act's inferred consent for cold business email needs an address the company published itself, and with it on Sellbird emails only those (and tells Precleared so). Pattern-built, looked-up and imported addresses are held, so suggest it, explain that it means fewer prospects, and let them decide. Save the settings under `compliance.precleared` in `sellbird.local.yaml` if it exists (that file wins), otherwise in `sellbird.yaml`. `sellbird setup` asks the same questions.
 
 ### Step 8: Connect their agent
 

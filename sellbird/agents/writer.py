@@ -20,6 +20,7 @@ from sellbird.email_style import (
     BREAKUP_MAX_WORDS, FIRST_EMAIL_MAX_WORDS, FOLLOW_UP_MAX_WORDS,
     style_problems, tidy, with_sign_off,
 )
+from sellbird.gate import unpublished_reason
 from sellbird.humanize import humanize, humanizer_enabled
 from sellbird.integrations.mail_provider import NATIVE_PROVIDERS
 from sellbird.models.campaign import Campaign, EmailStep
@@ -269,6 +270,21 @@ class Writer:
                 "Writer: No prospects with deliverable (verified/risky) emails yet."
             )
             return
+
+        # compliance.published_addresses_only: the gate would hold any cold
+        # email to an address the company didn't print on its own site, so
+        # don't spend a draft on one.
+        if getattr(compliance_of(self.config), "published_addresses_only", False):
+            kept = [p for p in prospects_with_email if not unpublished_reason(p)]
+            skipped = len(prospects_with_email) - len(kept)
+            if skipped:
+                logger.info(
+                    f"Writer: Skipping {skipped} prospect(s) whose address wasn't published "
+                    "on their own site (compliance.published_addresses_only)."
+                )
+            prospects_with_email = kept
+            if not prospects_with_email:
+                return
 
         # channels.email.min_write_score: a prospect scored below it stays
         # 'new' and is never written for. 0 (the default) keeps everyone.

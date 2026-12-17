@@ -207,10 +207,14 @@ class PreclearedClient:
         if settings is None or getattr(settings, "enabled", False) is not True:
             return None
         product = getattr(config, "product", None)
+        # With compliance.published_addresses_only, the send gate stops every
+        # address the company didn't print on its own site before this check
+        # runs, so each address Precleared is asked about was published.
+        published_only = getattr(compliance, "published_addresses_only", False) is True
         return cls(
             sender_country=settings.sender_country,
             api_key=getattr(env, "precleared_api_key", ""),
-            address_source=settings.address_source,
+            address_source="published" if published_only else settings.address_source,
             pitch=getattr(product, "description", ""),
             prospect_country=getattr(settings, "prospect_country", ""),
             default_country=icp_country(config),
